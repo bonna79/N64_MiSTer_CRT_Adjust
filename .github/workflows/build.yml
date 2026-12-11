@@ -9,8 +9,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        # The N64 core fills ~94% of the FPGA: routing success depends on the
+        # fitter seed. Several seeds are tried in parallel (CI only: the seed
+        # is changed in the runner's checkout, N64.qsf in the repo is untouched).
+        seed: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set fitter seed
+        run: |
+          sed -i 's/^set_global_assignment -name SEED .*/set_global_assignment -name SEED ${{ matrix.seed }}/' N64.qsf
+          grep -n "SEED" N64.qsf
 
       - name: Free disk space
         run: |
@@ -44,14 +56,14 @@ jobs:
       - name: Upload RBF
         uses: actions/upload-artifact@v4
         with:
-          name: N64_CRT_Adjust_rbf
+          name: N64_CRT_Adjust_rbf_seed${{ matrix.seed }}
           path: output_files/*.rbf
 
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quartus-reports
+          name: quartus-reports_seed${{ matrix.seed }}
           path: |
             output_files/*.summary
             output_files/*.rpt
