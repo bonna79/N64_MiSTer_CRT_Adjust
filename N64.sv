@@ -346,6 +346,11 @@ parameter CONF_STR = {
    "D1P1O[36],VI Divot,Original,Off;",
    "D1P1O[37],VI Noisedither,Original,Off;",
    "P1-;",
+   "P1O[108],CRT Adjust,Off,On;",
+   "H2P1O[113:109],CRT H-Size,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
+   "H2P1O[120:114],CRT H-Position,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,+32,+33,+34,+35,+36,+37,+38,+39,+40,+41,+42,+43,+44,+45,+46,+47,+48,-48,-47,-46,-45,-44,-43,-42,-41,-40,-39,-38,-37,-36,-35,-34,-33,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
+   "H2P1O[125:121],CRT V-Shift,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
+   "P1-;",
    "P1O[30],Texture Filter,Original,Off;",
    "P1O[31],Dithering,Original,Off;",
    "P1O[34],LOD Textures,Original,Off;",
@@ -442,7 +447,7 @@ wire        clean_hdmi = status[105];
 wire        video_FB_en;
 
 wire [127:0] status_in = {status[127:40],ss_slot,status[37:0]};
-wire [15:0] status_menumask = {14'd0, clean_hdmi, fixed_blanks_off};
+wire [15:0] status_menumask = {13'd0, ~status[108], clean_hdmi, fixed_blanks_off};
 
 wire DIRECT_VIDEO;
 
@@ -774,6 +779,8 @@ wire [9:0] video_FB_sizeX;
 wire [9:0] video_FB_sizeY;
 wire video_blockVIFB;
 wire video_ce;
+wire vi_hs, vi_vs;
+wire [7:0] vi_r, vi_g, vi_b;
 
 assign DDRAM_CLK = clk_2x;
 //assign DDRAM_CLK = clk_1x;
@@ -955,15 +962,15 @@ n64top
    .save_dataOut     (sd_buff_din),
    
    // video out   
-   .video_hsync      (VGA_HS),
-   .video_vsync      (VGA_VS),
+   .video_hsync      (vi_hs),
+   .video_vsync      (vi_vs),
    .video_hblank     (HBlank),
    .video_vblank     (VBlank),
    .video_ce         (video_ce),
    .video_interlace  (Interlaced),
-   .video_r          (VGA_R),
-   .video_g          (VGA_G),
-   .video_b          (VGA_B),
+   .video_r          (vi_r),
+   .video_g          (vi_g),
+   .video_b          (vi_b),
    
    .video_FB_en      (video_FB_en),
    .video_FB_base    (video_FB_base),
@@ -972,12 +979,177 @@ n64top
 );
 
 assign CLK_VIDEO = clk_vid;
-assign VGA_DE = ~(HBlank | VBlank);
 assign VGA_F1 = clean_hdmi ? 1'b0 : Interlaced ^ status[1];
 assign VGA_SL = 0;
 assign VGA_DISABLE = 0;
 
-assign CE_PIXEL = video_ce;
+////////////////////////////  CRT ADJUST  ///////////////////////////////////
+// Analog CRT geometry (H-Size / H-Position / V-Shift) through a line buffer,
+// syncs stay native -> the CRT never loses lock. Engine: rtl/crt_adjust_n64.sv
+// (from rmonic79/MiSTer-CRT-Adjust, core-side variant, no sys/ changes).
+// CRT Adjust Off = the VI signals go straight to the outputs, exactly as before.
+
+// OSD bits come from hps_io (clk_1x): bring them into the video clock domain.
+reg  [17:0] crt_cfg_s1 = 18'd0, crt_cfg = 18'd0;
+reg         crt_pal_s1 = 1'b0, crt_pal = 1'b0;
+always @(posedge clk_vid) begin
+   crt_cfg_s1 <= status[125:108];
+   crt_cfg    <= crt_cfg_s1;
+   crt_pal_s1 <= (region == REGION_PAL);
+   crt_pal    <= crt_pal_s1;
+end
+
+reg crt_on = 1'b0;
+always @(posedge clk_vid) if (video_ce) crt_on <= crt_cfg[0];          // status[108]
+
+// H-Size: signed 5-bit, 0 = native, +1..+15 wider, -1..-16 narrower (1.56% steps)
+reg signed [4:0] crt_hsize;
+always @(posedge clk_vid) if (video_ce) crt_hsize <= crt_cfg[5:1];      // status[113:109]
+
+// H-Position: OSD index 0..48 = +0..+48, 49..96 = -48..-1
+reg [6:0] crt_hpos_d;
+always @(posedge clk_vid) if (video_ce) crt_hpos_d <= crt_cfg[12:6];    // status[120:114]
+wire signed [8:0] crt_hpos = (crt_hpos_d <= 7'd48) ? $signed({2'b00, crt_hpos_d})
+                                                     : $signed({2'b00, crt_hpos_d}) - 9'sd97;
+
+// V-Shift: signed 5-bit, -16..+15 lines
+reg signed [5:0] crt_vshift;
+always @(posedge clk_vid) if (video_ce) crt_vshift <= $signed(crt_cfg[17:13]); // status[125:121]
+
+// The engine scales from the HSync edge; the N64 picture (640 px, starting
+// ~114 px after HSync) is re-centred automatically so H-Size grows/shrinks it
+// around the middle of the screen: offset = round(C*64/(64+hsize) - C),
+// C = active-area centre (NTSC/MPAL 434, PAL 454 VI pixels).
+reg signed [8:0] hc_ntsc, hc_pal;
+always @(*) begin
+   case (crt_hsize)
+            5'd0: hc_ntsc = 9'sd0;  // hsize +0
+            5'd1: hc_ntsc = -9'sd7;  // hsize +1
+            5'd2: hc_ntsc = -9'sd13;  // hsize +2
+            5'd3: hc_ntsc = -9'sd19;  // hsize +3
+            5'd4: hc_ntsc = -9'sd26;  // hsize +4
+            5'd5: hc_ntsc = -9'sd31;  // hsize +5
+            5'd6: hc_ntsc = -9'sd37;  // hsize +6
+            5'd7: hc_ntsc = -9'sd43;  // hsize +7
+            5'd8: hc_ntsc = -9'sd48;  // hsize +8
+            5'd9: hc_ntsc = -9'sd54;  // hsize +9
+            5'd10: hc_ntsc = -9'sd59;  // hsize +10
+            5'd11: hc_ntsc = -9'sd64;  // hsize +11
+            5'd12: hc_ntsc = -9'sd69;  // hsize +12
+            5'd13: hc_ntsc = -9'sd73;  // hsize +13
+            5'd14: hc_ntsc = -9'sd78;  // hsize +14
+            5'd15: hc_ntsc = -9'sd82;  // hsize +15
+            5'd16: hc_ntsc = 9'sd145;  // hsize -16
+            5'd17: hc_ntsc = 9'sd133;  // hsize -15
+            5'd18: hc_ntsc = 9'sd122;  // hsize -14
+            5'd19: hc_ntsc = 9'sd111;  // hsize -13
+            5'd20: hc_ntsc = 9'sd100;  // hsize -12
+            5'd21: hc_ntsc = 9'sd90;  // hsize -11
+            5'd22: hc_ntsc = 9'sd80;  // hsize -10
+            5'd23: hc_ntsc = 9'sd71;  // hsize -9
+            5'd24: hc_ntsc = 9'sd62;  // hsize -8
+            5'd25: hc_ntsc = 9'sd53;  // hsize -7
+            5'd26: hc_ntsc = 9'sd45;  // hsize -6
+            5'd27: hc_ntsc = 9'sd37;  // hsize -5
+            5'd28: hc_ntsc = 9'sd29;  // hsize -4
+            5'd29: hc_ntsc = 9'sd21;  // hsize -3
+            5'd30: hc_ntsc = 9'sd14;  // hsize -2
+            5'd31: hc_ntsc = 9'sd7;  // hsize -1
+   endcase
+   case (crt_hsize)
+            5'd0: hc_pal = 9'sd0;  // hsize +0
+            5'd1: hc_pal = -9'sd7;  // hsize +1
+            5'd2: hc_pal = -9'sd14;  // hsize +2
+            5'd3: hc_pal = -9'sd20;  // hsize +3
+            5'd4: hc_pal = -9'sd27;  // hsize +4
+            5'd5: hc_pal = -9'sd33;  // hsize +5
+            5'd6: hc_pal = -9'sd39;  // hsize +6
+            5'd7: hc_pal = -9'sd45;  // hsize +7
+            5'd8: hc_pal = -9'sd50;  // hsize +8
+            5'd9: hc_pal = -9'sd56;  // hsize +9
+            5'd10: hc_pal = -9'sd61;  // hsize +10
+            5'd11: hc_pal = -9'sd67;  // hsize +11
+            5'd12: hc_pal = -9'sd72;  // hsize +12
+            5'd13: hc_pal = -9'sd77;  // hsize +13
+            5'd14: hc_pal = -9'sd81;  // hsize +14
+            5'd15: hc_pal = -9'sd86;  // hsize +15
+            5'd16: hc_pal = 9'sd151;  // hsize -16
+            5'd17: hc_pal = 9'sd139;  // hsize -15
+            5'd18: hc_pal = 9'sd127;  // hsize -14
+            5'd19: hc_pal = 9'sd116;  // hsize -13
+            5'd20: hc_pal = 9'sd105;  // hsize -12
+            5'd21: hc_pal = 9'sd94;  // hsize -11
+            5'd22: hc_pal = 9'sd84;  // hsize -10
+            5'd23: hc_pal = 9'sd74;  // hsize -9
+            5'd24: hc_pal = 9'sd65;  // hsize -8
+            5'd25: hc_pal = 9'sd56;  // hsize -7
+            5'd26: hc_pal = 9'sd47;  // hsize -6
+            5'd27: hc_pal = 9'sd38;  // hsize -5
+            5'd28: hc_pal = 9'sd30;  // hsize -4
+            5'd29: hc_pal = 9'sd22;  // hsize -3
+            5'd30: hc_pal = 9'sd15;  // hsize -2
+            5'd31: hc_pal = 9'sd7;  // hsize -1
+   endcase
+end
+reg signed [8:0] crt_hoffset;
+always @(posedge clk_vid) crt_hoffset <= (crt_pal ? hc_pal : hc_ntsc) + crt_hpos;
+
+// Read clock-enable. N64 VI: clk_vid / video_ce = 4. Period in 1/16 clk_vid
+// = 64 + hsize (48..79) -> one read every 3.0..4.94 clocks, 1.56% per step.
+// Reset on the rise of the module's hs_ref_out (wiring rule of the module).
+wire crt_hs_ref;
+reg  crt_hs_ref_d = 1'b0;
+always @(posedge clk_vid) crt_hs_ref_d <= crt_hs_ref;
+wire crt_hs_ref_rise = crt_hs_ref & ~crt_hs_ref_d;
+
+wire [7:0] crt_rd_period = 8'd64 + {{3{crt_hsize[4]}}, crt_hsize};
+reg  [7:0] crt_rd_acc = 8'd0;
+wire       crt_rd_tick = (crt_rd_acc + 8'd16) >= crt_rd_period;
+always @(posedge clk_vid) begin
+   if      (crt_hs_ref_rise) crt_rd_acc <= 8'd0;
+   else if (crt_rd_tick)     crt_rd_acc <= crt_rd_acc + 8'd16 - crt_rd_period;
+   else                      crt_rd_acc <= crt_rd_acc + 8'd16;
+end
+wire crt_rd_ce = crt_on ? crt_rd_tick : video_ce;
+
+wire [7:0] crt_r, crt_g, crt_b;
+wire       crt_hs, crt_vs, crt_hb, crt_vb;
+
+crt_adjust_n64 #(
+   .VTOTAL   (320),        // >= longest N64 field (PAL 312.5 lines)
+   .HTOTAL   (800),        // only used by HPOS_SYNCSHIFT (not built here)
+   .HPOS_MODE(1),          // CONTENTSHIFT: N64 picture is wide and centred
+   .AW       (11)          // 1024 samples per line: N64 line is ~774/795 px
+) crt_adjust_n64
+(
+   .clk       (clk_vid),
+   .pxl_cen   (video_ce),
+   .pxl2_cen  (crt_rd_ce),
+   .active    (crt_on),
+   .hsize     (crt_hsize),
+   .hoffset   (crt_hoffset),
+   .voffset   (crt_vshift),
+   .r_in      (vi_r), .g_in(vi_g), .b_in(vi_b),
+   .hs_in     (vi_hs),
+   .vs_in     (vi_vs),
+   .hb_in     (HBlank | VBlank),
+   .vb_in     (VBlank),
+   .r_out     (crt_r), .g_out(crt_g), .b_out(crt_b),
+   .hs_out    (crt_hs), .vs_out(crt_vs),
+   .hb_out    (crt_hb), .vb_out(crt_vb),
+   .hs_ref_out(crt_hs_ref)
+);
+
+// Guard: never put picture inside the HSync pulse (strong enlarge can reach it).
+wire crt_pix = ~crt_hb & ~crt_hs;
+
+assign VGA_R    = crt_on ? (crt_pix ? crt_r : 8'd0) : vi_r;
+assign VGA_G    = crt_on ? (crt_pix ? crt_g : 8'd0) : vi_g;
+assign VGA_B    = crt_on ? (crt_pix ? crt_b : 8'd0) : vi_b;
+assign VGA_HS   = crt_on ? crt_hs : vi_hs;
+assign VGA_VS   = crt_on ? crt_vs : vi_vs;
+assign VGA_DE   = crt_on ? crt_pix : ~(HBlank | VBlank);
+assign CE_PIXEL = crt_rd_ce;
    
 reg [11:0] ARCoreX = 12'd4;
 reg [11:0] ARCoreY = 12'd3;
