@@ -356,7 +356,7 @@ module crt_adjust_n64 #(
     //  in half-lines, so any shift preserves the interlace phase.
     //  >0 = down, <0 = up. hs_rise_in = start of line.
     // ------------------------------------------------------------------
-    localparam integer SHLEN = 2*VTOTAL;            // shreg depth in half-lines
+    localparam integer SHLEN = (2*VTOTAL < 1024) ? 2*VTOTAL : 1023; // max delay in half-lines
 
     // Mid-line tick: a few pixels after half of the previous line length, so
     // a half-line VSync edge is always already visible when sampled.
@@ -385,14 +385,28 @@ module crt_adjust_n64 #(
     wire [10:0] vshift_tap = ~voffset[5] ? vmag2
                            : (flen_ok ? (field_len - vmag2) : 11'd0);
 
-    reg [SHLEN-1:0] vsync_line_shreg;
-    initial vsync_line_shreg = 0;
-    always @(posedge clk) if (half_tick)
-        vsync_line_shreg <= {vsync_line_shreg[SHLEN-2:0], vs_in};
+    // VSync history in a 1-bit RAM (one M10K) instead of a SHLEN-bit shift
+    // register + SHLEN:1 mux: same behaviour, far less logic/routing (the N64
+    // core already fills ~90% of the FPGA). Written once per half-line tick;
+    // read continuously at (wptr - tap) = the sample taken `tap` ticks ago.
+    (* ramstyle = "no_rw_check, M10K" *) reg vs_ram [0:1023];
+    integer vi;
+    initial for (vi = 0; vi < 1024; vi = vi + 1) vs_ram[vi] = 1'b0;
+    reg  [9:0] vs_wptr;
+    reg        vs_rd_q;
+    initial begin vs_wptr = 0; vs_rd_q = 0; end
+    wire [9:0] vs_raddr = vs_wptr - vshift_tap[9:0];
+    always @(posedge clk) begin
+        vs_rd_q <= vs_ram[vs_raddr];
+        if (half_tick) begin
+            vs_ram[vs_wptr] <= vs_in;
+            vs_wptr         <= vs_wptr + 10'd1;
+        end
+    end
     reg vs_shifted;
     initial vs_shifted = 0;
     always @(posedge clk) if (half_tick)
-        vs_shifted <= (vshift_tap == 11'd0) ? vs_in : vsync_line_shreg[vshift_tap - 11'd1];
+        vs_shifted <= (vshift_tap == 11'd0) ? vs_in : vs_rd_q;
 
     // HSync emitted by the module: shifted only in HPOS_SYNCSHIFT, else native.
     // (hsync_pix_shreg / hs_shifted are computed above, before the read side.)
