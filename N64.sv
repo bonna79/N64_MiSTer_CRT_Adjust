@@ -350,6 +350,7 @@ parameter CONF_STR = {
    "H2P1O[113:109],CRT H-Size,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
    "H2P1O[120:114],CRT H-Position,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,+32,+33,+34,+35,+36,+37,+38,+39,+40,+41,+42,+43,+44,+45,+46,+47,+48,-48,-47,-46,-45,-44,-43,-42,-41,-40,-39,-38,-37,-36,-35,-34,-33,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
    "H2P1O[125:121],CRT V-Shift,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
+   "H2P1O[6:4],CRT V-Size,0,+1,+2,+3,-4,-3,-2,-1;",
    "P1-;",
    "P1O[30],Texture Filter,Original,Off;",
    "P1O[31],Dithering,Original,Off;",
@@ -1016,6 +1017,16 @@ wire signed [8:0] crt_hpos = (crt_hpos_d <= 7'd48) ? $signed({2'b00, crt_hpos_d}
 reg signed [5:0] crt_vshift;
 always @(posedge clk_vid) if (video_ce) crt_vshift <= $signed(crt_cfg[17:13]); // status[125:121]
 
+// V-Size: OSD step -4..+3, one step = 3 lines, "+" = taller (module: +N = shorter)
+reg  [2:0] crt_vsz_s1, crt_vsz_d;
+always @(posedge clk_vid) begin
+   crt_vsz_s1 <= status[6:4];
+   crt_vsz_d  <= crt_vsz_s1;
+end
+wire signed [5:0] crt_vsz_step = $signed(crt_vsz_d);
+reg  signed [5:0] crt_vsize;
+always @(posedge clk_vid) if (video_ce) crt_vsize <= -(crt_vsz_step + (crt_vsz_step <<< 1));
+
 // The engine scales from the HSync edge; the N64 picture (640 px, starting
 // ~114 px after HSync) is re-centred automatically so H-Size grows/shrinks it
 // around the middle of the screen: offset = round(C*64/(64+hsize) - C),
@@ -1112,6 +1123,45 @@ always @(posedge clk_vid) begin
 end
 wire crt_rd_ce = crt_on ? crt_rd_tick : video_ce;
 
+// CRT V-Size (rtl/crt_vsize_n64.sv, from rmonic79): first stage of the chain, PVM mode
+// (line retimer) only: Cabinet mode needs >= 8 clk per pixel (N64 has 4) and
+// DSP blocks (the core uses 111/112). Not applied to 480i/576i, where the
+// retimer would lose the half-line VSync phase: there it stays in bypass.
+// VI "Interlaced" is the current FIELD flag (toggles every field in 480i/576i,
+// stays 0 in progressive): interlaced MODE = flag seen at 1 in the last 2 fields.
+reg  crt_vi_vs_d = 1'b0;
+reg  [1:0] crt_fld_h = 2'b00;
+always @(posedge clk_vid) begin
+   crt_vi_vs_d <= vi_vs;
+   if (vi_vs & ~crt_vi_vs_d) crt_fld_h <= {crt_fld_h[0], Interlaced};
+end
+wire crt_ilace = |crt_fld_h;
+
+wire [7:0] vz_r, vz_g, vz_b;
+wire       vz_hs, vz_vs, vz_de, vz_vb, vz_ce;
+crt_vsize_n64 #(
+   .RING_LINES(28),        // >= 2*|vsize|+4 ; |vsize| <= 12 lines
+   .LINE_PX   (648)        // > N64 VI active width (640): the module keeps one spare slot
+) crt_vsize_i
+(
+   .clk      (clk_vid),
+   .pxl_cen  (video_ce),
+   .active   (crt_on & ~crt_ilace),
+   .tube_mode(1'b0),
+   .vsize    (crt_vsize),
+   .r_in     (vi_r), .g_in(vi_g), .b_in(vi_b),
+   .hs_in    (vi_hs),
+   .vs_in    (vi_vs),
+   .de_in    (~(HBlank | VBlank)),
+   .vb_in    (VBlank),
+   .r_out    (vz_r), .g_out(vz_g), .b_out(vz_b),
+   .hs_out   (vz_hs),
+   .vs_out   (vz_vs),
+   .de_out   (vz_de),
+   .vb_out   (vz_vb),
+   .ce_out   (vz_ce)
+);
+
 wire [7:0] crt_r, crt_g, crt_b;
 wire       crt_hs, crt_vs, crt_hb, crt_vb;
 
@@ -1123,25 +1173,26 @@ crt_adjust_n64 #(
 ) crt_adjust_n64
 (
    .clk       (clk_vid),
-   .pxl_cen   (video_ce),
+   .pxl_cen   (vz_ce),
    .pxl2_cen  (crt_rd_ce),
    .active    (crt_on),
    .hsize     (crt_hsize),
    .hoffset   (crt_hoffset),
    .voffset   (crt_vshift),
-   .r_in      (vi_r), .g_in(vi_g), .b_in(vi_b),
-   .hs_in     (vi_hs),
-   .vs_in     (vi_vs),
-   .hb_in     (HBlank | VBlank),
-   .vb_in     (VBlank),
+   .r_in      (vz_r), .g_in(vz_g), .b_in(vz_b),
+   .hs_in     (vz_hs),
+   .vs_in     (vz_vs),
+   .hb_in     (~vz_de),
+   .vb_in     (vz_vb),
    .r_out     (crt_r), .g_out(crt_g), .b_out(crt_b),
    .hs_out    (crt_hs), .vs_out(crt_vs),
    .hb_out    (crt_hb), .vb_out(crt_vb),
    .hs_ref_out(crt_hs_ref)
 );
 
-// Guard: never put picture inside the HSync pulse (strong enlarge can reach it).
-wire crt_pix = ~crt_hb & ~crt_hs;
+// Guard: never put picture inside the HSync or VSync pulse (strong H enlarge,
+// or V-Size taller + the 1-line delay of the line buffer, can reach them).
+wire crt_pix = ~crt_hb & ~crt_hs & ~crt_vs;
 
 assign VGA_R    = crt_on ? (crt_pix ? crt_r : 8'd0) : vi_r;
 assign VGA_G    = crt_on ? (crt_pix ? crt_g : 8'd0) : vi_g;
