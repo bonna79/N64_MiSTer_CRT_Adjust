@@ -1,0 +1,25 @@
+name: Timing paths
+
+on:
+  push:
+    branches: [ timing-analysis ]
+
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Seed 13, effort 4.0 (runner only)
+        run: |
+          sed -i 's/^set_global_assignment -name SEED .*/set_global_assignment -name SEED 13/' N64.qsf
+          sed -i 's/^set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER .*/set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0/' N64.qsf
+      - name: Compile + report failing paths
+        run: |
+          docker run --rm -v ${{ github.workspace }}:/build -w /build \
+            theypsilon/quartus-lite-c5:17.0.2.docker0 bash -c '
+              export LD_LIBRARY_PATH="/opt/intelFPGA_lite/quartus/linux64:$LD_LIBRARY_PATH"
+              export PATH="/opt/intelFPGA_lite/quartus/linux64:/opt/intelFPGA_lite/quartus/bin:$PATH"
+              quartus_sh --flow compile N64.qpf > compile.log 2>&1; echo "compile rc=$?"
+              grep -E "Worst-case (setup|hold) slack" compile.log | sort -u
+              quartus_sta -t timing_paths.tcl 2>&1 | grep -v "^Info: \*\|^Info (2" '
