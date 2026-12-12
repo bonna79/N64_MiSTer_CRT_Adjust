@@ -1000,8 +1000,18 @@ always @(posedge clk_vid) begin
    crt_pal    <= crt_pal_s1;
 end
 
+// CRT Adjust stays in bypass until a game (cart or 64DD IPL) is loaded: before
+// that the VI only shows black + the OSD, and the analog OSD must reach the CRT
+// exactly as with CRT Adjust Off. It switches on once the game is loaded, the
+// same way as turning it on from the menu while a game runs.
+reg crt_cart_s1 = 1'b0, crt_cart = 1'b0;
+always @(posedge clk_vid) begin
+   crt_cart_s1 <= cart_loaded;   // clk_1x -> clk_vid
+   crt_cart    <= crt_cart_s1;
+end
+
 reg crt_on = 1'b0;
-always @(posedge clk_vid) if (video_ce) crt_on <= crt_cfg[0];          // status[108]
+always @(posedge clk_vid) if (video_ce) crt_on <= crt_cfg[0] & crt_cart; // status[108]
 
 // H-Size: signed 5-bit, 0 = native, +1..+15 wider, -1..-16 narrower (1.56% steps)
 reg signed [4:0] crt_hsize;
