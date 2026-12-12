@@ -11,7 +11,7 @@ foreach cond {{7_slow_1100mv_85c} {7_slow_1100mv_0c}} {
     report_timing -to_clock $clk -setup -npaths 150 -detail summary -stdout
   }
 }
-foreach pat {*general[1]*divclk} {
+foreach pat {*general[1]*divclk *general[0]*divclk} {
   set_operating_conditions 7_slow_1100mv_85c
   update_timing_netlist
   puts "########## DETAIL worst 8 paths $pat"
