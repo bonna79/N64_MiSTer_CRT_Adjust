@@ -15,14 +15,17 @@ jobs:
         # The N64 core fills ~94% of the FPGA: routing success depends on the
         # fitter seed. Several seeds are tried in parallel (CI only: the seed
         # is changed in the runner's checkout, N64.qsf in the repo is untouched).
-        seed: [0, 1, 2, 3, 4, 5]
+        seed: [1, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        # placement effort is raised only in the runner (repo N64.qsf untouched)
+        effort: ["4.0"]
     steps:
       - uses: actions/checkout@v4
 
       - name: Set fitter seed
         run: |
           sed -i 's/^set_global_assignment -name SEED .*/set_global_assignment -name SEED ${{ matrix.seed }}/' N64.qsf
-          grep -n "SEED" N64.qsf
+          sed -i 's/^set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER .*/set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER ${{ matrix.effort }}/' N64.qsf
+          grep -n "SEED\|PLACEMENT_EFFORT" N64.qsf
 
       - name: Free disk space
         run: |
@@ -51,7 +54,8 @@ jobs:
         if: always()
         run: |
           cat output_files/N64.fit.summary 2>/dev/null || true
-          grep -A3 -i "Worst-case.*Slack\|Slow 1100mV 85C Model Setup Summary" output_files/N64.sta.rpt 2>/dev/null | head -60 || true
+          echo "==== SETUP/HOLD PER CLOCK (all corners) ===="
+          grep -A14 -E "^; (Slow|Fast) 1100mV (85|0)C Model (Setup|Hold) Summary" output_files/N64.sta.rpt 2>/dev/null | head -140 || true
 
       - name: Upload RBF
         uses: actions/upload-artifact@v4
