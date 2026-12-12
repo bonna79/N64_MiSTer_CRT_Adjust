@@ -236,14 +236,6 @@ architecture arch of RDP is
    signal tileSettings_WrData       : std_logic_vector(46 downto 0);
    signal tileSettings_we           : std_logic;
    signal tileSettings_RdData       : std_logic_vector(46 downto 0);  
-   -- timing: register copy of the tile wrap/shift fields (bits 19..0) used by
-   -- RDP_TexTile, read through an 8:1 mux instead of the MLAB (same contents,
-   -- written on the same clock edge as the MLAB, so behaviour is identical)
-   type tTileWrapShadow is array(0 to 7) of std_logic_vector(19 downto 0);
-   signal tileWrap_shadow           : tTileWrapShadow := (others => (others => '0'));
-   attribute ramstyle : string;
-   attribute ramstyle of tileWrap_shadow : signal is "logic";
-   signal tileWrap_RdData           : std_logic_vector(19 downto 0);
                                     
    -- tile size                     
    signal tileSize_WrAddr           : std_logic_vector(2 downto 0);
@@ -923,24 +915,14 @@ begin
    settings_tile.Tile_line     <= unsigned(tileSettings_RdData(41 downto 33));
    settings_tile.Tile_TmemAddr <= unsigned(tileSettings_RdData(32 downto 24));
    settings_tile.Tile_palette  <= unsigned(tileSettings_RdData(23 downto 20));
-   process (clk1x)
-   begin
-      if rising_edge(clk1x) then
-         if (tileSettings_we = '1') then
-            tileWrap_shadow(to_integer(unsigned(tileSettings_WrAddr))) <= tileSettings_WrData(19 downto 0);
-         end if;
-      end if;
-   end process;
-   tileWrap_RdData <= tileWrap_shadow(to_integer(unsigned(tile_RdAddr)));
-   
-   settings_tile.Tile_clampT   <= tileWrap_RdData(19);
-   settings_tile.Tile_mirrorT  <= tileWrap_RdData(18);
-   settings_tile.Tile_maskT    <= unsigned(tileWrap_RdData(17 downto 14));
-   settings_tile.Tile_shiftT   <= unsigned(tileWrap_RdData(13 downto 10));
-   settings_tile.Tile_clampS   <= tileWrap_RdData(9);
-   settings_tile.Tile_mirrorS  <= tileWrap_RdData(8);
-   settings_tile.Tile_maskS    <= unsigned(tileWrap_RdData( 7 downto  4));
-   settings_tile.Tile_shiftS   <= unsigned(tileWrap_RdData( 3 downto  0));
+   settings_tile.Tile_clampT   <= tileSettings_RdData(19);
+   settings_tile.Tile_mirrorT  <= tileSettings_RdData(18);
+   settings_tile.Tile_maskT    <= unsigned(tileSettings_RdData(17 downto 14));
+   settings_tile.Tile_shiftT   <= unsigned(tileSettings_RdData(13 downto 10));
+   settings_tile.Tile_clampS   <= tileSettings_RdData(9);
+   settings_tile.Tile_mirrorS  <= tileSettings_RdData(8);
+   settings_tile.Tile_maskS    <= unsigned(tileSettings_RdData( 7 downto  4));
+   settings_tile.Tile_shiftS   <= unsigned(tileSettings_RdData( 3 downto  0));
    
    iTextureReceiveRAM: entity mem.dpram
    generic map 
